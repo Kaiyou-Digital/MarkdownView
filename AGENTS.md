@@ -11,7 +11,7 @@ should stay on the same RemarkaView version.
 ## Verify
 
 - `Script/test.sh` is the build gate: it builds the `Example` scheme in
-  `Example/Example.xcworkspace` across macOS, **Mac Catalyst**, iOS, iOS
+  the repo-root `Example.xcworkspace` across macOS, **Mac Catalyst**, iOS, iOS
   Simulator, xrOS and xrOS Simulator. All six must pass — this package ships on
   all of them, and the platform splits are where it breaks. It then runs
   `build-for-testing` for Mac Catalyst, so `MarkdownViewCatalystTests` compiles
