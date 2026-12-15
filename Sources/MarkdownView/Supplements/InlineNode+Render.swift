@@ -1,373 +1,165 @@
-//
-//  InlineNode+Render.swift
-//  MarkdownView
-//
-//  Created by 秋星桥 on 2025/1/3.
-//
-
-import Foundation
-import Litext
 import LRUCache
 import MarkdownParser
-import SwiftMath
-#if canImport(UIKit)
-    import UIKit
-#elseif canImport(AppKit)
-    import AppKit
-#endif
 
 extension [MarkdownInlineNode] {
     @MainActor
-    func render(
-        theme: MarkdownTheme,
-        context: MarkdownContent,
-        decoration: TextBuilder.InlineTextDecoration? = nil,
-    ) -> NSMutableAttributedString {
+    func render(theme: MarkdownTheme, context: MarkdownContent, decoration: TextBuilder.InlineTextDecoration? = nil) -> NSMutableAttributedString {
         var needsFixAttributes = false
-        return render(
-            theme: theme,
-            context: context,
-            decoration: decoration,
-            needsFixAttributes: &needsFixAttributes,
-        )
+        return render(theme: theme, context: context, decoration: decoration, needsFixAttributes: &needsFixAttributes)
     }
 
     @MainActor
-    func render(
-        theme: MarkdownTheme,
-        context: MarkdownContent,
-        decoration: TextBuilder.InlineTextDecoration? = nil,
-        needsFixAttributes: inout Bool,
-    ) -> NSMutableAttributedString {
+    func render(theme: MarkdownTheme, context: MarkdownContent, decoration: TextBuilder.InlineTextDecoration? = nil, needsFixAttributes: inout Bool) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
-        for node in self {
-            result.append(node.render(
-                theme: theme,
-                context: context,
-                decoration: decoration,
-                needsFixAttributes: &needsFixAttributes,
-            ))
-        }
+        for node in self { result.append(node.render(theme: theme, context: context, decoration: decoration, needsFixAttributes: &needsFixAttributes)) }
         return result
     }
 }
 
 extension MarkdownInlineNode {
     @MainActor
-    func render(
-        theme: MarkdownTheme,
-        context: MarkdownContent,
-        decoration: TextBuilder.InlineTextDecoration? = nil,
-    ) -> NSAttributedString {
+    func render(theme: MarkdownTheme, context: MarkdownContent, decoration: TextBuilder.InlineTextDecoration? = nil) -> NSAttributedString {
         var needsFixAttributes = false
-        return render(
-            theme: theme,
-            context: context,
-            decoration: decoration,
-            needsFixAttributes: &needsFixAttributes,
-        )
+        return render(theme: theme, context: context, decoration: decoration, needsFixAttributes: &needsFixAttributes)
     }
 
     @MainActor
-    func render(
-        theme: MarkdownTheme,
-        context: MarkdownContent,
-        decoration: TextBuilder.InlineTextDecoration? = nil,
-        needsFixAttributes: inout Bool,
-    ) -> NSAttributedString {
+    func render(theme: MarkdownTheme, context: MarkdownContent, decoration: TextBuilder.InlineTextDecoration? = nil, needsFixAttributes: inout Bool) -> NSAttributedString {
         assert(Thread.isMainThread)
+
+        func renderChildren(_ children: [MarkdownInlineNode], adding attributes: [NSAttributedString.Key: Any] = [:]) -> NSMutableAttributedString {
+            let ans = children.render(theme: theme, context: context, decoration: decoration, needsFixAttributes: &needsFixAttributes)
+            if !attributes.isEmpty { ans.addAttributes(attributes, range: NSRange(location: 0, length: ans.length)) }
+            return ans
+        }
+
         switch self {
         case let .text(string):
-            // Past the cache, never into it: a decoration may carry an
-            // attachment, and an attachment holds a view, which belongs to the
-            // one text view it was built for rather than to every view that
-            // draws the same words.
+            // Decorate after cache lookup so view-owned attachments never enter the shared cache.
             let rendered = context.cachedBodyText(string, theme: theme)
-            if let decoration {
-                let decorated = decoration(rendered)
-                if decorated !== rendered {
-                    needsFixAttributes = true
-                }
-                return decorated
-            }
-            return rendered
-        case .softBreak:
-            return context.cachedBodyText(" ", theme: theme)
-        case .lineBreak:
-            return context.cachedBodyText("\n", theme: theme)
-        case let .html(string) where InlineCode.isLineBreak(string):
-            return RenderCaches.newline(font: theme.fonts.body)
-        case let .code(string), let .html(string):
-            return InlineCode.attributedString(string, theme: theme)
+            guard let decoration else { return rendered }
+            let decorated = decoration(rendered)
+            if decorated !== rendered { needsFixAttributes = true }
+            return decorated
+        case .softBreak: return context.cachedBodyText(" ", theme: theme)
+        case .lineBreak: return context.cachedBodyText("\n", theme: theme)
+        case let .html(string) where InlineCode.isLineBreak(string): return RenderCaches.newline(font: theme.fonts.body)
+        case let .code(string), let .html(string): return InlineCode.attributedString(string, theme: theme)
         case let .emphasis(children):
-            let ans = NSMutableAttributedString()
-            for child in children {
-                ans.append(child.render(
-                    theme: theme,
-                    context: context,
-                    decoration: decoration,
-                    needsFixAttributes: &needsFixAttributes,
-                ))
-            }
-            ans.addAttributes(
-                [
-                    .underlineStyle: NSUnderlineStyle.thick.rawValue,
-                    .underlineColor: theme.colors.emphasis,
-                ],
-                range: NSRange(location: 0, length: ans.length),
-            )
-            return ans
+            return renderChildren(children, adding: [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: theme.colors.emphasis])
         case let .strong(children):
-            let ans = NSMutableAttributedString()
-            for child in children {
-                ans.append(child.render(
-                    theme: theme,
-                    context: context,
-                    decoration: decoration,
-                    needsFixAttributes: &needsFixAttributes,
-                ))
-            }
-            let bodyFont = theme.fonts.body
-            let boldBodyFont = theme.fonts.bold
+            let ans = renderChildren(children)
+            let bodyFont = theme.fonts.body, boldBodyFont = theme.fonts.bold
             ans.enumerateAttribute(.font, in: NSRange(location: 0, length: ans.length)) { value, range, _ in
-                guard let font = value as? PlatformFont, font != bodyFont else {
-                    ans.addAttribute(.font, value: boldBodyFont, range: range)
-                    return
-                }
-                ans.addAttribute(.font, value: RenderCaches.boldFont(for: font), range: range)
+                let font = (value as? PlatformFont).flatMap { $0 == bodyFont ? nil : RenderCaches.boldFont(for: $0) } ?? boldBodyFont
+                ans.addAttribute(.font, value: font, range: range)
             }
             return ans
         case let .strikethrough(children):
-            let ans = NSMutableAttributedString()
-            for child in children {
-                ans.append(child.render(
-                    theme: theme,
-                    context: context,
-                    decoration: decoration,
-                    needsFixAttributes: &needsFixAttributes,
-                ))
-            }
-            ans.addAttribute(
-                .strikethroughStyle,
-                value: NSUnderlineStyle.thick.rawValue,
-                range: NSRange(location: 0, length: ans.length),
-            )
-            return ans
+            return renderChildren(children, adding: [.strikethroughStyle: NSUnderlineStyle.thick.rawValue])
         case let .link(destination, children):
-            let ans = NSMutableAttributedString()
-            for child in children {
-                ans.append(child.render(
-                    theme: theme,
-                    context: context,
-                    decoration: decoration,
-                    needsFixAttributes: &needsFixAttributes,
-                ))
-            }
-            ans.addAttributes(
-                [
-                    .link: destination,
-                    .foregroundColor: theme.colors.highlight,
-                ],
-                range: NSRange(location: 0, length: ans.length),
-            )
-            return ans
+            return renderChildren(children, adding: [.link: destination, .foregroundColor: theme.colors.highlight])
         case let .image(source, children):
+            // Kaiyou fork: draw images the host already loaded (`MarkdownContent.loadedImages`).
             // An attachment or alt text in any script: let the fix pass run, as for math.
             needsFixAttributes = true
-            if let image = context.loadedImages[source] {
-                var imageSize = image.size
-                let maxWidth = context.contentWidth > 0 ? context.contentWidth : 600
-
-                // Scale to fit content width
-                if imageSize.width > maxWidth {
-                    let scale = maxWidth / imageSize.width
-                    imageSize = CGSize(width: maxWidth, height: imageSize.height * scale)
-                }
-
-                let capturedSize = imageSize
-                let capturedImage = image
-
-                let drawingCallback = TextLabel.LineDrawingAction { cgContext, line, lineOrigin in
-                    let glyphRuns = CTLineGetGlyphRuns(line) as NSArray
-                    var runOffsetX: CGFloat = 0
-                    for i in 0 ..< glyphRuns.count {
-                        let run = glyphRuns[i] as! CTRun
-                        let attributes = CTRunGetAttributes(run) as! [NSAttributedString.Key: Any]
-                        if attributes[.contextIdentifier] as? String == source {
-                            break
-                        }
-                        runOffsetX += CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
-                    }
-
-                    // Litext sizes an attachment's line as 90% above the baseline and 10% below
-                    // (Attachment.descentFraction, internal to Litext, so mirrored here). Drawing
-                    // from the baseline instead covers the line above by that 10%.
-                    let descentFraction: CGFloat = 0.1
-                    let rect = CGRect(
-                        x: lineOrigin.x + runOffsetX,
-                        y: lineOrigin.y - capturedSize.height * descentFraction,
-                        width: capturedSize.width,
-                        height: capturedSize.height
-                    )
-
-                    cgContext.saveGState()
-                    #if canImport(UIKit)
-                        cgContext.translateBy(x: 0, y: rect.origin.y + rect.size.height)
-                        cgContext.scaleBy(x: 1, y: -1)
-                        cgContext.translateBy(x: 0, y: -rect.origin.y)
-                        capturedImage.draw(in: rect)
-                    #elseif canImport(AppKit)
-                        if let cgImage = capturedImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                            cgContext.draw(cgImage, in: rect)
-                        }
-                    #endif
-                    cgContext.restoreGState()
-                }
-
-                let altText = children.compactMap { if case .text(let t) = $0 { return t } else { return nil } }.joined()
-                let attachment = TextLabel.Attachment.hold(attrString: .init(string: altText.isEmpty ? source : altText))
-                attachment.size = capturedSize
-
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .litextAttachment: attachment,
-                    .litextLineDrawingAction: drawingCallback,
-                    kCTRunDelegateAttributeName as NSAttributedString.Key: attachment.runDelegate,
-                    .contextIdentifier: source,
-                ]
-
-                return NSAttributedString(
-                    string: TextLabel.Attachment.replacementText,
-                    attributes: attributes
-                )
-            } else {
-                // Fallback: show alt text or source as link
-                let altText = children.compactMap { if case .text(let t) = $0 { return t } else { return nil } }.joined()
-                let displayText = altText.isEmpty ? source : altText
-                return NSAttributedString(
-                    string: displayText,
-                    attributes: [
-                        .link: source,
-                        .font: theme.fonts.body,
-                        .foregroundColor: theme.colors.highlight,
-                    ]
-                )
+            let altText = children.compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
+            guard let image = context.loadedImages[source] else {
+                return NSAttributedString(string: altText.isEmpty ? source : altText, attributes: [.link: source, .font: theme.fonts.body, .foregroundColor: theme.colors.highlight])
             }
+            return Self.renderImage(image, source: source, altText: altText, maxWidth: context.contentWidth > 0 ? context.contentWidth : 600)
         case let .math(content, replacementIdentifier):
             needsFixAttributes = true
-            // Get LaTeX content from rendered context or fallback to raw content
-            let latexContent = context.rendered[replacementIdentifier]?.text ?? content
+            return Self.renderMath(content: content, identifier: replacementIdentifier, theme: theme, context: context)
+        }
+    }
 
-            if let item = context.rendered[replacementIdentifier], let image = item.image {
-                let cacheKey = InlineMathCache.Key(
-                    image: ObjectIdentifier(image),
-                    identifier: replacementIdentifier,
-                    latex: latexContent,
-                    color: theme.colors.body,
-                )
-                if let cached = InlineMathCache.storage.value(forKey: cacheKey) {
-                    return cached
-                }
-                let imageSize = image.size
-                let textColor = theme.colors.body
-                let contextKey = NSAttributedString.Key.contextIdentifier.rawValue as CFString
-
-                let drawingCallback = TextLabel.LineDrawingAction { context, line, lineOrigin in
-                    let glyphRuns = CTLineGetGlyphRuns(line) as NSArray
-                    var runOffsetX: CGFloat = 0
-                    for i in 0 ..< glyphRuns.count {
-                        let run = glyphRuns[i] as! CTRun
-                        let attributes = CTRunGetAttributes(run)
-                        if let ptr = CFDictionaryGetValue(attributes, Unmanaged.passUnretained(contextKey).toOpaque()) {
-                            let value = Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
-                            if (value as? String) == replacementIdentifier {
-                                break
-                            }
-                        }
-                        runOffsetX += CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
-                    }
-
-                    var ascent: CGFloat = 0
-                    var descent: CGFloat = 0
-                    CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-                    var drawSize = imageSize
-                    if drawSize.height > ascent { // we only draw above the line
-                        drawSize = CGSize(width: drawSize.width * (ascent / drawSize.height), height: ascent)
-                    }
-
-                    let rect = CGRect(
-                        x: lineOrigin.x + runOffsetX,
-                        y: lineOrigin.y,
-                        width: drawSize.width,
-                        height: drawSize.height,
-                    )
-
-                    context.saveGState()
-
-                    #if canImport(UIKit)
-                        context.translateBy(x: 0, y: rect.origin.y + rect.size.height)
-                        context.scaleBy(x: 1, y: -1)
-                        context.translateBy(x: 0, y: -rect.origin.y)
-                        image.draw(in: rect)
-                    #else
-                        assert(image.isTemplate)
-                        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                            // Resolve the theme's colour at draw time for dynamic appearance updates
-                            context.clip(to: rect, mask: cgImage)
-                            context.setFillColor(textColor.cgColor)
-                            context.fill(rect)
-                        } else {
-                            assertionFailure()
-                        }
-                    #endif
-
-                    context.restoreGState()
-                }
-                // The image is drawn standing on the baseline, so it reserves its
-                // height above the baseline and nothing below it.
-                let attachment = TextLabel.Attachment.hold(
-                    attrString: .init(string: latexContent),
-                    size: imageSize,
-                    descent: 0,
-                )
-
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .litextAttachment: attachment,
-                    .litextLineDrawingAction: drawingCallback,
-                    kCTRunDelegateAttributeName as NSAttributedString.Key: attachment.runDelegate,
-                    .contextIdentifier: replacementIdentifier,
-                    .mathLatexContent: latexContent, // Store LaTeX content for on-demand rendering
-                ]
-
-                let rendered = NSAttributedString(
-                    string: TextLabel.Attachment.replacementText,
-                    attributes: attributes,
-                )
-                InlineMathCache.storage.setValue(rendered, forKey: cacheKey)
-                return rendered
-            } else {
-                // Fallback: render failed, show original LaTeX as inline code
-                return InlineCode.attributedString(latexContent, theme: theme)
+    @MainActor
+    private static func renderImage(_ image: PlatformImage, source: String, altText: String, maxWidth: CGFloat) -> NSAttributedString {
+        var size = image.size
+        if size.width > maxWidth { size = CGSize(width: maxWidth, height: size.height * maxWidth / size.width) }
+        let drawSize = size
+        // Same descent the attachment reports, so the drawing sits exactly in the line Litext reserved.
+        let descent = drawSize.height * 0.1
+        let contextKey = NSAttributedString.Key.contextIdentifier.rawValue as CFString
+        let drawing = TextLabel.LineDrawingAction { cgContext, line, lineOrigin in
+            var runOffsetX: CGFloat = 0
+            for run in line.glyphRuns() {
+                if (run.attributeValue(for: contextKey) as? String) == source { break }
+                runOffsetX += CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
             }
+            let rect = CGRect(x: lineOrigin.x + runOffsetX, y: lineOrigin.y - descent, width: drawSize.width, height: drawSize.height)
+            cgContext.saveGState()
+            defer { cgContext.restoreGState() }
+            #if canImport(UIKit)
+                cgContext.translateBy(x: 0, y: rect.origin.y + rect.size.height)
+                cgContext.scaleBy(x: 1, y: -1)
+                cgContext.translateBy(x: 0, y: -rect.origin.y)
+                image.draw(in: rect)
+            #elseif canImport(AppKit)
+                if let cgImage = image.cgImageRepresentation { cgContext.draw(cgImage, in: rect) }
+            #endif
+        }
+        // size and descent go through `hold` because upstream compares attachments by value (FlowDown #452).
+        let attachment = TextLabel.Attachment.hold(attrString: NSAttributedString(string: altText.isEmpty ? source : altText), size: drawSize, descent: descent)
+        return NSAttributedString(string: TextLabel.Attachment.replacementText, attributes: [
+            .litextAttachment: attachment,
+            .litextLineDrawingAction: drawing,
+            kCTRunDelegateAttributeName as NSAttributedString.Key: attachment.runDelegate,
+            .contextIdentifier: source,
+        ])
+    }
+
+    @MainActor
+    private static func renderMath(content: String, identifier: String, theme: MarkdownTheme, context: MarkdownContent) -> NSAttributedString {
+        let latex = context.rendered[identifier]?.text ?? content
+        guard let image = context.rendered[identifier]?.image else { return InlineCode.attributedString(latex, theme: theme) }
+        let textColor = theme.colors.body
+        let key = InlineMathCache.Key(image: ObjectIdentifier(image), identifier: identifier, latex: latex, color: textColor)
+        return InlineMathCache.storage.getOrSet(key) {
+            let imageSize = image.size, contextKey = NSAttributedString.Key.contextIdentifier.rawValue as CFString
+            let drawing = TextLabel.LineDrawingAction { cgContext, line, lineOrigin in
+                var runOffsetX: CGFloat = 0
+                for run in line.glyphRuns() {
+                    if (run.attributeValue(for: contextKey) as? String) == identifier { break }
+                    runOffsetX += CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
+                }
+                var ascent: CGFloat = 0, descent: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                let drawSize = imageSize.height > ascent
+                    ? CGSize(width: imageSize.width * (ascent / imageSize.height), height: ascent)
+                    : imageSize
+                let rect = CGRect(x: lineOrigin.x + runOffsetX, y: lineOrigin.y, width: drawSize.width, height: drawSize.height)
+                cgContext.saveGState()
+                defer { cgContext.restoreGState() }
+                #if canImport(UIKit)
+                    cgContext.translateBy(x: 0, y: rect.origin.y + rect.size.height)
+                    cgContext.scaleBy(x: 1, y: -1)
+                    cgContext.translateBy(x: 0, y: -rect.origin.y)
+                    image.draw(in: rect)
+                #elseif canImport(AppKit)
+                    assert(image.isTemplate)
+                    if let cgImage = image.cgImageRepresentation {
+                        cgContext.clip(to: rect, mask: cgImage)
+                        cgContext.setFillColor(textColor.cgColor)
+                        cgContext.fill(rect)
+                    } else { assertionFailure() }
+                #endif
+            }
+            let attachment = TextLabel.Attachment.hold(attrString: .init(string: latex), size: imageSize, descent: 0)
+            return NSAttributedString(string: TextLabel.Attachment.replacementText, attributes: [
+                .litextAttachment: attachment,
+                .litextLineDrawingAction: drawing,
+                .coreTextRunDelegate: attachment.runDelegate,
+                .contextIdentifier: identifier,
+                .mathLatexContent: latex,
+            ])
         }
     }
 }
 
-/// Rendered inline math, shared by every content.
-///
-/// A rebuilt document makes its math again, and the drawing action and run
-/// delegate it carries compare by identity, so a paragraph holding math never
-/// compared equal to itself: the label typeset it again on every streamed
-/// update. The same formula, image and colour now yield the same string.
 @MainActor
 private enum InlineMathCache {
-    /// The image is one `MathRenderer` cached for the formula; the entry keeps
-    /// it alive, so its identifier is not reused while the entry exists.
-    struct Key: Hashable, @unchecked Sendable {
-        let image: ObjectIdentifier
-        let identifier: String
-        let latex: String
-        let color: PlatformColor
-    }
-
+    struct Key: Hashable, @unchecked Sendable { let image: ObjectIdentifier; let identifier: String; let latex: String; let color: PlatformColor }
     static let storage = LRUCache<Key, NSAttributedString>(countLimit: 512)
 }
